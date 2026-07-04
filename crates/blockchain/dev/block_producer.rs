@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ethereum_types::{Address, H256};
 use ethrex_rpc::clients::{EngineClient, EngineClientError};
-use ethrex_rpc::types::fork_choice::{ForkChoiceState, PayloadAttributesV3};
+use ethrex_rpc::types::fork_choice::{ForkChoiceState, PayloadAttributesV3, PayloadAttributesV4};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
@@ -31,28 +31,49 @@ pub async fn start_block_producer(
             finalized_block_hash: head_block_hash,
         };
 
-        let payload_attributes = PayloadAttributesV3 {
-            timestamp: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let payload_attributes_v4 = PayloadAttributesV4 {
+            timestamp,
             prev_randao: H256::zero(),
             suggested_fee_recipient: coinbase_address,
             parent_beacon_block_root: Some(parent_beacon_block_root),
             withdrawals: Some(Vec::new()),
+            slot_number: timestamp / 12,
         };
+
         let fork_choice_response = match engine_client
-            .engine_forkchoice_updated_v3(fork_choice_state, Some(payload_attributes))
+            .engine_forkchoice_updated_v4(fork_choice_state.clone(), Some(payload_attributes_v4))
             .await
         {
             Ok(response) => {
-                tracing::debug!("engine_forkchoiceUpdatedV3 response: {response:?}");
+                tracing::debug!("engine_forkchoiceUpdatedV4 response: {response:?}");
                 response
             }
-            Err(error) => {
-                tracing::error!(
-                    "Failed to produce block: error sending engine_forkchoiceUpdatedV3 with PayloadAttributes: {error}"
-                );
-                sleep(Duration::from_millis(300)).await;
-                tries += 1;
-                continue;
+            Err(_) => {
+                let payload_attributes_v3 = PayloadAttributesV3 {
+                    timestamp,
+                    prev_randao: H256::zero(),
+                    suggested_fee_recipient: coinbase_address,
+                    parent_beacon_block_root: Some(parent_beacon_block_root),
+                    withdrawals: Some(Vec::new()),
+                };
+                match engine_client
+                    .engine_forkchoice_updated_v3(fork_choice_state, Some(payload_attributes_v3))
+                    .await
+                {
+                    Ok(response) => {
+                        tracing::debug!("engine_forkchoiceUpdatedV3 response: {response:?}");
+                        response
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            "Failed to produce block: error sending engine_forkchoiceUpdated: {error}"
+                        );
+                        sleep(Duration::from_millis(300)).await;
+                        tries += 1;
+                        continue;
+                    }
+                }
             }
         };
         let Some(payload_id) = fork_choice_response.payload_id else {
@@ -66,19 +87,24 @@ pub async fn start_block_producer(
         // Note that this makes getPayload failures result in skipped blocks.
         sleep(Duration::from_millis(block_production_interval_ms)).await;
 
-        let execution_payload_response = match engine_client.engine_get_payload_v5(payload_id).await
-        {
+        let execution_payload_response = match engine_client.engine_get_payload_v6(payload_id).await {
             Ok(response) => {
-                tracing::debug!("engine_getPayloadV5 response: {response:?}");
+                tracing::debug!("engine_getPayloadV6 response: {response:?}");
                 response
             }
-            Err(error) => {
-                tracing::error!(
-                    "Failed to produce block: error sending engine_getPayloadV5: {error}"
-                );
-                sleep(Duration::from_millis(300)).await;
-                tries += 1;
-                continue;
+            Err(_) => match engine_client.engine_get_payload_v5(payload_id).await {
+                Ok(response) => {
+                    tracing::debug!("engine_getPayloadV5 response: {response:?}");
+                    response
+                }
+                Err(error) => {
+                    tracing::error!(
+                        "Failed to produce block: error sending engine_getPayload: {error}"
+                    );
+                    sleep(Duration::from_millis(300)).await;
+                    tries += 1;
+                    continue;
+                }
             }
         };
         let execution_payload = execution_payload_response.execution_payload;
