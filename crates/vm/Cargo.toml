@@ -46,6 +46,7 @@ openvm = ["ethrex-levm/openvm", "ethrex-common/openvm"]
 perf_opcode_timings = ["ethrex-levm/perf_opcode_timings"]
 
 debug = ["ethrex-levm/debug"]
+firehose = []
 
 [lints.clippy]
 unwrap_used = "deny"

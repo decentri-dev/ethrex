@@ -47,7 +47,7 @@ pub type CallTrace = Vec<CallTraceFrame>;
 
 /// Trace of each call frame as defined in geth's `callTracer` output
 /// https://geth.ethereum.org/docs/developers/evm-tracing/built-in-tracers#call-tracer
-#[derive(Debug, Serialize, Default)]
+#[derive(Debug, Serialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CallTraceFrame {
     /// Type of the Call
@@ -82,7 +82,7 @@ pub struct CallTraceFrame {
     pub logs: Vec<CallLog>,
 }
 
-#[derive(Serialize, Debug, Default)]
+#[derive(Serialize, Debug, Default, Clone)]
 pub enum CallType {
     #[default]
     CALL,
@@ -94,7 +94,7 @@ pub enum CallType {
     SELFDESTRUCT,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CallLog {
     pub address: Address,

@@ -26,6 +26,8 @@ members = [
   "crates/common/config",
   "tooling/repl",
   "test",
+  "crates/firehose",
+  "crates/firehose-tracer",
 ]
 exclude = ["crates/vm/levm/bench/revm_comparison"]
 resolver = "2"
@@ -94,6 +96,8 @@ ethrex = { path = "./cmd/ethrex" }
 ethrex-l2-rpc = { path = "./crates/l2/networking/rpc", version = "23.0.0" }
 ethrex-monitor = { path = "./tooling/monitor" }
 ethrex-repl = { path = "./tooling/repl" }
+firehose = { path = "./crates/firehose" }
+firehose-tracer = { path = "./crates/firehose-tracer" }
 
 tracing = { version = "0.1", features = ["log"] }
 tracing-subscriber = { version = "0.3.0", features = ["env-filter"] }

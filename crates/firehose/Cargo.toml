@@ -1,0 +1,20 @@
+[package]
+name = "firehose"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+documentation.workspace = true
+license.workspace = true
+
+[dependencies]
+firehose-tracer = { path = "../firehose-tracer" }
+ethrex-common = { workspace = true }
+ethrex-levm = { workspace = true }
+ethrex-vm = { workspace = true, features = ["firehose"] }
+ethrex-crypto = { workspace = true }
+tracing = { workspace = true }
+bytes = { workspace = true }
+prost-types = "0.14.4"
+
+[lints]
+workspace = true

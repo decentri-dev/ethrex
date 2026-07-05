@@ -24,6 +24,7 @@ serde_json = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 spawned-concurrency = { workspace = true, optional = true }
+firehose = { workspace = true, optional = true }
 ethrex-guest-program = { workspace = true, default-features = false }
 libssz = { workspace = true }
 libssz-merkle = { workspace = true }
@@ -53,6 +54,7 @@ c-kzg = ["ethrex-common/c-kzg", "ethrex-vm/c-kzg"]
 metrics = ["ethrex-metrics/transactions", "ethrex-metrics/metrics"]
 eip-8025 = ["ethrex-common/eip-8025", "ethrex-vm/eip-8025"]
 testing = []
+firehose = ["dep:firehose", "ethrex-vm/firehose"]
 
 [lints.clippy]
 unwrap_used = "deny"

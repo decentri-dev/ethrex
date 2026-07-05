@@ -262,6 +262,8 @@ impl LEVM {
 
         let n_txs = block.body.transactions.len();
         let mut receipts = Vec::with_capacity(n_txs);
+        #[cfg(feature = "firehose")]
+        let mut traces = Vec::with_capacity(n_txs);
         let mut tx_gas_breakdowns: Vec<TxGasBreakdown> = Vec::with_capacity(n_txs);
         // Cumulative gas for receipts (POST-REFUND per EIP-7778)
         let mut cumulative_gas_used = 0_u64;
@@ -312,7 +314,7 @@ impl LEVM {
                 }
             }
 
-            let report = Self::execute_tx_in_block(
+            let (report, _trace) = Self::execute_tx_in_block(
                 tx,
                 tx_sender,
                 &block.header,
@@ -333,6 +335,9 @@ impl LEVM {
                 tx.hash(crypto),
                 &report,
             ));
+
+            #[cfg(feature = "firehose")]
+            traces.push(_trace);
 
             // EIP-7778: gas_spent (POST-REFUND) for receipt cumulative_gas_used
             cumulative_gas_used += report.gas_spent;
@@ -445,6 +450,8 @@ impl LEVM {
                 burned_fees: is_lstar
                     .then(|| lstar_burned_fees(&chain_config, &block.header, cumulative_gas_used)),
                 tx_gas_breakdowns,
+                #[cfg(feature = "firehose")]
+                traces,
             },
             bal,
         ))
@@ -552,6 +559,7 @@ impl LEVM {
                 mut unread_storage_reads,
                 mut unaccessed_pure_accounts,
                 tx_gas_breakdowns,
+                _traces,
             ) = match parallel_result {
                 Ok(result) => result,
                 Err(parallel_err) => {
@@ -686,6 +694,8 @@ impl LEVM {
                     block_gas_used,
                     burned_fees: burned_fees_par,
                     tx_gas_breakdowns,
+                    #[cfg(feature = "firehose")]
+                    traces: _traces,
                 },
                 None,
             ));
@@ -719,6 +729,8 @@ impl LEVM {
 
         let n_txs = block.body.transactions.len();
         let mut receipts = Vec::with_capacity(n_txs);
+        #[cfg(feature = "firehose")]
+        let mut traces = Vec::with_capacity(n_txs);
         let mut tx_gas_breakdowns: Vec<TxGasBreakdown> = Vec::with_capacity(n_txs);
         // Cumulative gas for receipts (POST-REFUND per EIP-7778)
         let mut cumulative_gas_used = 0_u64;
@@ -765,7 +777,7 @@ impl LEVM {
                 }
             }
 
-            let report = Self::execute_tx_in_block(
+            let (report, _trace) = Self::execute_tx_in_block(
                 tx,
                 tx_sender,
                 &block.header,
@@ -786,6 +798,9 @@ impl LEVM {
                 tx.hash(crypto),
                 &report,
             ));
+
+            #[cfg(feature = "firehose")]
+            traces.push(_trace);
 
             if queue_length.load(Ordering::Relaxed) == 0 && tx_since_last_flush > 5 {
                 LEVM::send_state_transitions_tx(&merkleizer, db, queue_length)?;
@@ -913,6 +928,8 @@ impl LEVM {
                 burned_fees: is_lstar
                     .then(|| lstar_burned_fees(&chain_config, &block.header, cumulative_gas_used)),
                 tx_gas_breakdowns,
+                #[cfg(feature = "firehose")]
+                traces,
             },
             bal,
         ))
@@ -1136,6 +1153,7 @@ impl LEVM {
             FxHashSet<(Address, H256)>,
             FxHashSet<Address>,
             Vec<TxGasBreakdown>,
+            Vec<Option<ethrex_common::tracing::CallTraceFrame>>,
         ),
         EvmError,
     > {
@@ -1235,6 +1253,7 @@ impl LEVM {
             Vec<(Address, H256)>, // reads_satisfied: (addr, slot) loaded during this tx
             Vec<Address>,         // destroyed: accounts selfdestructed during this tx
             Option<EvmError>,     // deferred BAL validation error
+            Option<ethrex_common::tracing::CallTraceFrame>,
         );
 
         let exec_results: Result<Vec<TxExecResult>, EvmError> = (0..n_txs)
@@ -1278,7 +1297,7 @@ impl LEVM {
                     recorder.record_touched_address(*sender);
                 }
 
-                let report = LEVM::execute_tx_in_block(
+                let (report, _trace) = LEVM::execute_tx_in_block(
                     tx,
                     *sender,
                     header,
@@ -1466,6 +1485,7 @@ impl LEVM {
                     reads_satisfied,
                     destroyed,
                     deferred_bal_err,
+                    _trace,
                 ))
             })
             .collect();
@@ -1478,7 +1498,7 @@ impl LEVM {
         // refactor swapping in an unordered iterator; `sort_unstable_by_key` on
         // an already-sorted slice is near-linear via pdqsort, so the cost is
         // negligible.
-        exec_results.sort_unstable_by_key(|(idx, _, _, _, _, _, _)| *idx);
+        exec_results.sort_unstable_by_key(|(idx, _, _, _, _, _, _, _)| *idx);
 
         // 3. Gas limit check — must happen BEFORE BAL validation errors so that
         //    blocks exceeding the gas limit produce GAS_USED_OVERFLOW instead of
@@ -1487,7 +1507,9 @@ impl LEVM {
         let mut block_regular_gas_used = 0_u64;
         let mut block_state_gas_used = 0_u64;
         let mut tx_gas_breakdowns: Vec<TxGasBreakdown> = Vec::with_capacity(exec_results.len());
-        for (tx_idx, _, report, _, _, _, _) in &exec_results {
+        for res in &exec_results {
+            let tx_idx = &res.0;
+            let report = &res.2;
             let (tx, _tx_sender) = txs_with_sender
                 .get(*tx_idx)
                 .ok_or_else(|| EvmError::Custom(format!("tx index {tx_idx} out of bounds")))?;
@@ -1523,7 +1545,8 @@ impl LEVM {
 
         // 4. Surface the first deferred BAL validation error (in tx order) now
         //    that the gas-limit check has passed.
-        for (_, _, _, _, _, _, deferred) in &mut exec_results {
+        for res in &mut exec_results {
+            let deferred = &mut res.6;
             if let Some(err) = deferred.take() {
                 return Err(err);
             }
@@ -1537,7 +1560,9 @@ impl LEVM {
         //    removed. A phantom storage_reads entry declared on a destroyed
         //    account (never actually read) stays in unread_storage_reads and
         //    is rejected by the leftover-reads check below.
-        for (_, _, _, tracked_accounts, reads_satisfied, _, _) in &exec_results {
+        for res in &exec_results {
+            let tracked_accounts = &res.3;
+            let reads_satisfied = &res.4;
             if !unread_storage_reads.is_empty() {
                 for pair in reads_satisfied {
                     unread_storage_reads.remove(pair);
@@ -1556,8 +1581,13 @@ impl LEVM {
 
         // 6. Build receipts in tx order.
         let mut receipts = Vec::with_capacity(n_txs);
+        let mut traces: Vec<Option<ethrex_common::tracing::CallTraceFrame>> = Vec::with_capacity(n_txs);
         let mut cumulative_gas_used = 0_u64;
-        for (_, tx_type, report, _, _, _, _) in exec_results {
+        for res in exec_results {
+            let tx_type = res.1;
+            let report = res.2;
+            let _trace = res.7;
+
             cumulative_gas_used += report.gas_spent;
             let mut receipt = Receipt::new(
                 tx_type,
@@ -1570,6 +1600,8 @@ impl LEVM {
                 receipt.frame_receipts = frame_receipts_from(report.frame_results);
             }
             receipts.push(receipt);
+
+            traces.push(_trace);
         }
 
         Ok((
@@ -1578,6 +1610,7 @@ impl LEVM {
             unread_storage_reads,
             unaccessed_pure_accounts,
             tx_gas_breakdowns,
+            traces,
         ))
     }
 
@@ -3077,7 +3110,7 @@ impl LEVM {
         config: EVMConfig,
         chain_id: u64,
         stateless_validator: Option<&dyn StatelessValidator>,
-    ) -> Result<ExecutionReport, EvmError> {
+    ) -> Result<(ExecutionReport, Option<ethrex_common::tracing::CallTraceFrame>), EvmError> {
         let mut env = Self::setup_env_with_config(
             tx,
             tx_sender,
@@ -3091,11 +3124,16 @@ impl LEVM {
         // Draw the root frame's stack and memory buffer from the shared pools (and adopt the
         // stacks for sub-frames), then return them afterwards so the next tx reuses them instead
         // of allocating + zeroing a fresh 32 KB stack and a fresh memory buffer per transaction.
+        #[cfg(feature = "firehose")]
+        let tracer = ethrex_levm::tracing::LevmCallTracer::new(false, true);
+        #[cfg(not(feature = "firehose"))]
+        let tracer = ethrex_levm::tracing::LevmCallTracer::disabled();
+
         let mut vm = VM::new_pooled(
             env,
             db,
             tx,
-            LevmCallTracer::disabled(),
+            tracer,
             vm_type,
             crypto,
             stateless_validator,
@@ -3103,9 +3141,15 @@ impl LEVM {
             memory_pool,
         )?;
         let result = vm.execute().map_err(VMError::into);
+        
+        #[cfg(feature = "firehose")]
+        let trace = vm.get_trace_result().ok();
+        #[cfg(not(feature = "firehose"))]
+        let trace = None;
+
         // Runs on both success and error paths (execute borrowed `vm` mutably but left it intact).
         vm.reclaim_into(stack_pool, memory_pool);
-        result
+        result.map(|r| (r, trace))
     }
 
     pub fn undo_last_tx(db: &mut GeneralizedDatabase) -> Result<(), EvmError> {

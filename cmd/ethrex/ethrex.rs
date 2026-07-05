@@ -167,6 +167,9 @@ async fn periodically_check_version_update() {
 async fn main() -> eyre::Result<()> {
     let CLI { opts, command } = CLI::parse();
 
+    #[cfg(feature = "firehose")]
+    println!("FIRE INIT 3.1 ethrex 16.0.0");
+
     rayon::ThreadPoolBuilder::default()
         .thread_name(|i| format!("rayon-worker-{i}"))
         .build_global()
