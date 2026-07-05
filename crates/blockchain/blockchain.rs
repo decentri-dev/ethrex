@@ -2012,6 +2012,12 @@ impl Blockchain {
         let (res, updates) = self.execute_block(&block)?;
         let executed = Instant::now();
 
+        #[cfg(feature = "firehose")]
+        {
+            let mut adapter = firehose::EthrexFirehoseAdapter::new();
+            adapter.emit_block(&block, &res, &updates);
+        }
+
         // Apply the account updates over the last block's state and compute the new state root
         let account_updates_list = self
             .storage
@@ -2193,6 +2199,12 @@ impl Blockchain {
             && let Err(err) = self.storage.store_block_access_list(block_hash, bal)
         {
             warn!("Failed to store block access list for block {block_hash}: {err}");
+        }
+
+        #[cfg(feature = "firehose")]
+        {
+            let mut adapter = firehose::EthrexFirehoseAdapter::new();
+            adapter.emit_block(&block, &res, &[]);
         }
 
         let result = self.store_block(block, account_updates_list, res);

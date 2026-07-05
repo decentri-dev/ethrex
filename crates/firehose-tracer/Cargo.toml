@@ -1,0 +1,32 @@
+[package]
+name = "firehose-tracer"
+version = "5.2.1"
+edition = "2021"
+description = "Chain-agnostic EVM execution tracer producing Firehose protobuf blocks"
+license = "Apache-2.0"
+readme = "../README.md"
+
+[dev-dependencies]
+base64-simd = "0.8"
+prost = "0.14"
+alloy-primitives = "1.5"
+
+[dependencies]
+# Alloy dependencies
+alloy-genesis = "2.0"
+alloy-primitives = "1.5"
+alloy-consensus = "2.0"
+alloy-rlp = "0.3"
+alloy-eips = "2.0"
+
+# Other dependencies
+base64-simd = "0.8"
+eyre.workspace = true
+hex = "0.4"
+k256 = { version = "0.13", features = ["ecdsa"] }
+num_enum = "0.7"
+prost = "0.14"
+prost-types = "0.14"
+serde = { version = "1.0", features = ["derive"] }
+serde_json.workspace = true
+tracing.workspace = true

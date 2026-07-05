@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1.10
 
+# --- Firehose Extensions ---
+FROM ghcr.io/streamingfast/firehose-ethereum:latest AS firehose-ext
+
 # --- Chef base ---
 # Slim rust image + apt deps needed to compile native crates (rocksdb, openssl-sys, bindgen).
 FROM rust:1.91-slim-bookworm AS chef
@@ -132,6 +135,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 WORKDIR /usr/local/bin
 
 COPY --from=builder --link /ethrex/bin/ethrex /usr/local/bin/ethrex
+COPY --from=firehose-ext /app/fireeth /usr/local/bin/fireeth
 
 # Common ports:
 # -  8545: RPC

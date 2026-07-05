@@ -367,6 +367,8 @@ pub struct BlockExecutionResult {
     /// re-derived data. Used by `validate_gas_used` mismatch logging to localize
     /// which tx and which dimension caused the divergence.
     pub tx_gas_breakdowns: Vec<TxGasBreakdown>,
+    #[cfg(feature = "firehose")]
+    pub traces: Vec<Option<ethrex_common::tracing::CallTraceFrame>>,
 }
 
 /// Per-tx gas-dimension snapshot captured at the block-execution boundary.
