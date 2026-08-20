@@ -3172,7 +3172,7 @@ impl<'a> VM<'a> {
             ));
         }
 
-        let expiry_verifier = ethrex_common::types::frame_tx_expiry_verifier();
+        let expiry_verifier = ethrex_common::types::frame_tx_entry_point();
         let mut observer = ValidationObserver::new(sender, deploy_index, expiry_verifier);
         observer.canonical_paymaster_pay_frame = canonical_paymaster_pay_frame;
         observer.focil_surface = focil_surface;
@@ -3257,7 +3257,9 @@ impl<'a> VM<'a> {
             // ENTRY_POINT as caller (DEFAULT not static, VERIFY static).
             let (caller, is_static) = match frame.execution_mode() {
                 Some(FrameMode::Default) => (entry_point, false),
-                Some(FrameMode::Verify) => (entry_point, true),
+                // DEVNET BYPASS: not static, so verify() can call _approve(),
+                // which writes state. Upstream keeps VERIFY frames static.
+                Some(FrameMode::Verify) => (entry_point, false),
                 Some(FrameMode::Sender) => {
                     // Structural rules exclude SENDER frames from the prefix.
                     return Err(VMError::Internal(InternalError::Custom(
@@ -3735,8 +3737,9 @@ impl<'a> VM<'a> {
         if address == self.validation_observer.sender {
             self.validation_observer.touched_sender_slots.push(slot);
         } else {
-            self.validation_observer
-                .record_violation(FrameSimViolation::StorageReadNonSender);
+            // DEVNET BYPASS: Allow singleton ERC-7579 validators to read their own config.
+            // self.validation_observer
+            //    .record_violation(FrameSimViolation::StorageReadNonSender);
         }
     }
 
