@@ -80,6 +80,13 @@ pub struct CallTraceFrame {
     /// Logs (if enabled)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub logs: Vec<CallLog>,
+    /// Committed storage writes made directly by this frame, in execution order.
+    ///
+    /// Populated only when the tracer is configured with storage capture (the
+    /// Firehose path). Not part of geth's callTracer JSON shape, so it is skipped
+    /// during serialization and never appears in `debug_traceTransaction` output.
+    #[serde(skip)]
+    pub storage_changes: Vec<TracedStorageChange>,
 }
 
 #[derive(Serialize, Debug, Default, Clone)]
@@ -102,6 +109,33 @@ pub struct CallLog {
     #[serde(with = "crate::serde_utils::bytes")]
     pub data: Bytes,
     pub position: u64,
+    /// Capture-time sequence number within the transaction, shared with
+    /// [`TracedStorageChange::ordinal`] so logs and storage writes can be
+    /// re-interleaved into their true execution order. The Firehose mapper
+    /// rebases this into a block-global ordinal; it is not part of the geth
+    /// callTracer JSON shape, so it is skipped during serialization.
+    #[serde(skip)]
+    pub ordinal: u64,
+}
+
+/// A committed storage write captured during call tracing, for Firehose emission.
+///
+/// Recorded per call frame in execution order. Reverted frames have their storage
+/// changes cleared (mirroring log handling) so only state-affecting writes survive.
+/// Not part of geth's callTracer JSON shape and never serialized.
+#[derive(Debug, Clone)]
+pub struct TracedStorageChange {
+    /// Account whose storage slot changed (the storage context address; for a
+    /// DELEGATECALL this is the calling contract, not the code address).
+    pub address: Address,
+    /// 32-byte storage slot key.
+    pub key: H256,
+    /// Slot value before the write.
+    pub old_value: H256,
+    /// Slot value after the write.
+    pub new_value: H256,
+    /// Capture-time sequence number within the transaction; see [`CallLog::ordinal`].
+    pub ordinal: u64,
 }
 
 /// Per-account state entry emitted by the prestateTracer.

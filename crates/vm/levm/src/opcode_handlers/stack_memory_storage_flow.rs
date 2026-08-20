@@ -382,6 +382,17 @@ impl OpcodeHandler for OpSStoreHandler {
 
         if value != current_value {
             vm.update_account_storage(to, key, storage_slot_key, value, current_value)?;
+
+            // Firehose: record the committed write against the current call frame
+            // so the emitted block carries per-call `storage_changes`, which
+            // state-diff consumers (e.g. Substreams `logs_with_calls`) rely on.
+            // No-op unless the tracer is configured for storage capture, so the
+            // conversions stay off the normal execution and callTracer paths.
+            if vm.tracer.captures_storage_changes() {
+                let old_value = H256(ethrex_common::utils::u256_to_big_endian(current_value));
+                let new_value = H256(ethrex_common::utils::u256_to_big_endian(value));
+                vm.tracer.storage_change(to, key, old_value, new_value)?;
+            }
         }
 
         Ok(OpcodeResult::Continue)

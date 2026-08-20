@@ -2012,12 +2012,6 @@ impl Blockchain {
         let (res, updates) = self.execute_block(&block)?;
         let executed = Instant::now();
 
-        #[cfg(feature = "firehose")]
-        {
-            let mut adapter = firehose::EthrexFirehoseAdapter::new();
-            adapter.emit_block(&block, &res, &updates);
-        }
-
         // Apply the account updates over the last block's state and compute the new state root
         let account_updates_list = self
             .storage
@@ -2032,8 +2026,20 @@ impl Blockchain {
         );
 
         let merkleized = Instant::now();
+
+        #[cfg(feature = "firehose")]
+        let (block_clone, res_clone) = (block.clone(), res.clone());
+
         let result = self.store_block(block, account_updates_list, res);
         let stored = Instant::now();
+
+        if result.is_ok() {
+            #[cfg(feature = "firehose")]
+            {
+                let mut adapter = firehose::EthrexFirehoseAdapter::new();
+                adapter.emit_block(&block_clone, &res_clone, &updates);
+            }
+        }
 
         if self.options.perf_logs_enabled {
             Self::print_add_block_logs(
@@ -2202,12 +2208,17 @@ impl Blockchain {
         }
 
         #[cfg(feature = "firehose")]
-        {
-            let mut adapter = firehose::EthrexFirehoseAdapter::new();
-            adapter.emit_block(&block, &res, &[]);
-        }
+        let (block_clone, res_clone) = (block.clone(), res.clone());
 
         let result = self.store_block(block, account_updates_list, res);
+
+        if result.is_ok() {
+            #[cfg(feature = "firehose")]
+            {
+                let mut adapter = firehose::EthrexFirehoseAdapter::new();
+                adapter.emit_block(&block_clone, &res_clone, &[]);
+            }
+        }
 
         let stored = Instant::now();
 
@@ -2558,6 +2569,8 @@ impl Blockchain {
 
         let blocks_len = blocks.len();
         let mut all_receipts: Vec<(BlockHash, Vec<Receipt>)> = Vec::with_capacity(blocks_len);
+        #[cfg(feature = "firehose")]
+        let mut all_execution_results: Vec<BlockExecutionResult> = Vec::with_capacity(blocks_len);
         let mut total_gas_used = 0;
         let mut transactions_count = 0;
 
@@ -2583,7 +2596,7 @@ impl Blockchain {
                 blocks[i - 1].header.clone()
             };
 
-            let BlockExecutionResult { receipts, .. } = self
+            let execution_result = self
                 .execute_block_from_state(&parent_header, block, &chain_config, &mut vm)
                 .map_err(|err| {
                     (
@@ -2594,6 +2607,9 @@ impl Blockchain {
                         }),
                     )
                 })?;
+            #[cfg(feature = "firehose")]
+            all_execution_results.push(execution_result.clone());
+            let BlockExecutionResult { receipts, .. } = execution_result;
             debug!("Executed block with hash {}", block.hash());
             last_valid_hash = block.hash();
             total_gas_used += block.header.gas_used;
@@ -2647,6 +2663,9 @@ impl Blockchain {
             })
             .collect();
 
+        #[cfg(feature = "firehose")]
+        let blocks_for_firehose = blocks.clone();
+
         let update_batch = UpdateBatch {
             account_updates: state_updates,
             storage_updates: accounts_updates,
@@ -2659,6 +2678,14 @@ impl Blockchain {
         self.storage
             .store_block_updates(update_batch)
             .map_err(|e| (e.into(), None))?;
+
+        #[cfg(feature = "firehose")]
+        {
+            let mut adapter = firehose::EthrexFirehoseAdapter::new();
+            for (block, res) in blocks_for_firehose.iter().zip(&all_execution_results) {
+                adapter.emit_block(block, res, &[]);
+            }
+        }
 
         for (block_hash, bal) in &bals_to_store {
             if let Err(err) = self.storage.store_block_access_list(*block_hash, bal) {

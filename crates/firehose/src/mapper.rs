@@ -16,19 +16,26 @@ pub fn map_block(
     let mut transaction_traces = Vec::with_capacity(block.body.transactions.len());
     let crypto = NativeCrypto;
     
+    // Firehose ordinals are block-global and strictly increasing across every
+    // recorded event; `block_log_index` counts (non-reverted) logs across the
+    // whole block. Both advance as we walk transactions in order.
+    let mut block_ordinal: u64 = 1;
+    let mut block_log_index: u32 = 0;
     for (i, tx) in block.body.transactions.iter().enumerate() {
         let trace = if execution_result.traces.len() > i { execution_result.traces[i].as_ref() } else { None };
         let receipt = execution_result.receipts.get(i);
         let gas_used = trace.map(|t| t.gas_used).unwrap_or_default();
 
-        transaction_traces.push(map_transaction(
+        let mut tt = map_transaction(
             i as u32,
             tx,
             trace,
             receipt,
             gas_used,
             &crypto,
-        ));
+        );
+        rebase_ordinals(&mut tt.calls, &mut block_ordinal, &mut block_log_index);
+        transaction_traces.push(tt);
     }
 
     pb::Block {
@@ -210,10 +217,13 @@ fn flatten_calls(
         executed_code: true,
         suicide: false,
         keccak_preimages: std::collections::HashMap::new(),
-        storage_changes: vec![],
+        // Logs and storage changes captured for this frame during execution.
+        // `ordinal`/`index`/`block_index` here hold capture-time sequences and are
+        // rebased to block-global values by `rebase_ordinals`.
+        storage_changes: trace.storage_changes.iter().map(map_storage_change).collect(),
         balance_changes: vec![],
         nonce_changes: vec![],
-        logs: vec![],
+        logs: trace.logs.iter().map(map_call_log).collect(),
         code_changes: vec![],
         gas_changes: vec![],
         begin_ordinal: 0,
@@ -228,6 +238,78 @@ fn flatten_calls(
 
     for child in &trace.calls {
         flatten_calls(child, depth + 1, index, out);
+    }
+}
+
+fn map_call_log(log: &ethrex_common::tracing::CallLog) -> pb::Log {
+    pb::Log {
+        address: log.address.as_bytes().to_vec(),
+        topics: log.topics.iter().map(|t| t.as_bytes().to_vec()).collect(),
+        data: log.data.to_vec(),
+        // `index`/`block_index` are assigned by `rebase_ordinals`; `ordinal`
+        // temporarily carries the capture-time sequence, also rebased there.
+        index: 0,
+        block_index: 0,
+        ordinal: log.ordinal,
+    }
+}
+
+fn map_storage_change(change: &ethrex_common::tracing::TracedStorageChange) -> pb::StorageChange {
+    pb::StorageChange {
+        address: change.address.as_bytes().to_vec(),
+        key: change.key.as_bytes().to_vec(),
+        old_value: change.old_value.as_bytes().to_vec(),
+        new_value: change.new_value.as_bytes().to_vec(),
+        // Temporarily the capture-time sequence; rebased by `rebase_ordinals`.
+        ordinal: change.ordinal,
+    }
+}
+
+/// Rebase per-transaction capture sequences into block-global Firehose ordinals.
+///
+/// `flatten_calls` leaves each log / storage-change `ordinal` set to its
+/// capture-time sequence within the transaction. Here we recover execution order
+/// by sorting every event in the transaction by that sequence, then hand out
+/// strictly increasing block-global ordinals. Logs additionally receive their
+/// transaction-relative `index` and block-relative `block_index`.
+///
+/// Reverted frames were already stripped of logs and storage changes by the
+/// tracer, so only state-affecting events participate here.
+fn rebase_ordinals(calls: &mut [pb::Call], block_ordinal: &mut u64, block_log_index: &mut u32) {
+    enum Kind {
+        Log,
+        Storage,
+    }
+    // (capture_seq, kind, call_idx, item_idx) — indices only, so the second pass
+    // can mutate `calls` without aliasing the borrow used to build this list.
+    let mut events: Vec<(u64, Kind, usize, usize)> = Vec::new();
+    for (ci, call) in calls.iter().enumerate() {
+        for (li, log) in call.logs.iter().enumerate() {
+            events.push((log.ordinal, Kind::Log, ci, li));
+        }
+        for (si, sc) in call.storage_changes.iter().enumerate() {
+            events.push((sc.ordinal, Kind::Storage, ci, si));
+        }
+    }
+    events.sort_by_key(|(seq, ..)| *seq);
+
+    let mut tx_log_index: u32 = 0;
+    for (_seq, kind, ci, ii) in events {
+        let ordinal = *block_ordinal;
+        *block_ordinal = block_ordinal.saturating_add(1);
+        match kind {
+            Kind::Log => {
+                let log = &mut calls[ci].logs[ii];
+                log.ordinal = ordinal;
+                log.index = tx_log_index;
+                log.block_index = *block_log_index;
+                tx_log_index = tx_log_index.saturating_add(1);
+                *block_log_index = block_log_index.saturating_add(1);
+            }
+            Kind::Storage => {
+                calls[ci].storage_changes[ii].ordinal = ordinal;
+            }
+        }
     }
 }
 
