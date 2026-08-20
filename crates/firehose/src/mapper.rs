@@ -156,7 +156,7 @@ fn map_transaction(
         max_fee_per_gas: tx.max_fee_per_gas().map(|f| map_u256(U256::from(f))),
         max_priority_fee_per_gas: tx.max_priority_fee().map(|f| map_u256(U256::from(f))),
         index,
-        hash: tx.hash().as_bytes().to_vec(),
+        hash: tx.hash(crypto).as_bytes().to_vec(),
         from: tx.sender(crypto).unwrap_or_default().as_bytes().to_vec(),
         return_data: trace.map(|t| t.output.to_vec()).unwrap_or_default(),
         public_key: vec![],
