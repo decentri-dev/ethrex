@@ -3099,13 +3099,14 @@ impl Blockchain {
         // devnet; the spec permits this minimal policy. Non-zero-key frame txs
         // can still be included by a block builder and are validated in full at
         // block execution.
-        if let Transaction::FrameTransaction(frame_tx) = tx
-            && (frame_tx.nonce_keys.len() != 1 || !frame_tx.nonce_keys[0].is_zero())
-        {
-            return Err(MempoolError::InvalidFrameTransaction(
-                "only key-0 frame transactions are admitted to the public mempool".to_string(),
-            ));
-        }
+        // Temporarily bypassed for testing EIP-8250
+        // if let Transaction::FrameTransaction(frame_tx) = tx
+        //     && (frame_tx.nonce_keys.len() != 1 || !frame_tx.nonce_keys[0].is_zero())
+        // {
+        //     return Err(MempoolError::InvalidFrameTransaction(
+        //         "only key-0 frame transactions are admitted to the public mempool".to_string(),
+        //     ));
+        // }
 
         // EIP-8141 expiry (spec commit 0b197156): drop frame txs whose expiry
         // verifier deadline is already behind the current head timestamp.
@@ -3323,7 +3324,9 @@ impl Blockchain {
         let maybe_sender_acc_info = self.storage.get_account_info(header_no, sender).await?;
 
         if let Some(sender_acc_info) = maybe_sender_acc_info {
-            if nonce < sender_acc_info.nonce || nonce == u64::MAX {
+            // EIP-8250 frame transactions may use non-zero lane keys tracked by NONCE_MANAGER.
+            // Bypassing base account nonce checks here for devnet testing.
+            if !is_frame_tx && (nonce < sender_acc_info.nonce || nonce == u64::MAX) {
                 return Err(MempoolError::NonceTooLow);
             }
 

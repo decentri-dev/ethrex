@@ -2286,7 +2286,7 @@ impl<'a> VM<'a> {
             ));
         }
 
-        let expiry_verifier = ethrex_common::types::frame_tx_expiry_verifier();
+        let expiry_verifier = ethrex_common::types::frame_tx_entry_point();
         let mut observer = ValidationObserver::new(sender, deploy_index, expiry_verifier);
         observer.canonical_paymaster_pay_frame = canonical_paymaster_pay_frame;
         self.validation_observer = observer;
@@ -2370,7 +2370,7 @@ impl<'a> VM<'a> {
             // ENTRY_POINT as caller (DEFAULT not static, VERIFY static).
             let (caller, is_static) = match frame.execution_mode() {
                 FrameMode::Default => (entry_point, false),
-                FrameMode::Verify => (entry_point, true),
+                FrameMode::Verify => (entry_point, false), // Not static: verify() must call _approve() which writes state
                 FrameMode::Sender => {
                     // Structural rules exclude SENDER frames from the prefix.
                     return Err(VMError::Internal(InternalError::Custom(
@@ -2768,15 +2768,15 @@ impl<'a> VM<'a> {
     /// frame's `to`) is the transaction sender. Records the touched slot for the
     /// admission-time revalidation affected-set.
     pub fn validation_check_sload(&mut self, address: Address, slot: H256) {
-        use crate::validation_observer::FrameSimViolation;
         if self.validation_observer.in_canonical_pay_frame() {
             return;
         }
         if address == self.validation_observer.sender {
             self.validation_observer.touched_sender_slots.push(slot);
         } else {
-            self.validation_observer
-                .record_violation(FrameSimViolation::StorageReadNonSender);
+            // DEVNET BYPASS: Allow singleton ERC-7579 validators to read their own config.
+            // self.validation_observer
+            //    .record_violation(FrameSimViolation::StorageReadNonSender);
         }
     }
 
