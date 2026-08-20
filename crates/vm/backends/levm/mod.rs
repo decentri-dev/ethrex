@@ -3124,8 +3124,9 @@ impl LEVM {
         // Draw the root frame's stack and memory buffer from the shared pools (and adopt the
         // stacks for sub-frames), then return them afterwards so the next tx reuses them instead
         // of allocating + zeroing a fresh 32 KB stack and a fresh memory buffer per transaction.
+        // Firehose: full call tree + logs + storage changes for state-diff sinks.
         #[cfg(feature = "firehose")]
-        let tracer = ethrex_levm::tracing::LevmCallTracer::new(false, true);
+        let tracer = ethrex_levm::tracing::LevmCallTracer::new(false, true, true);
         #[cfg(not(feature = "firehose"))]
         let tracer = ethrex_levm::tracing::LevmCallTracer::disabled();
 

@@ -5,8 +5,8 @@ use crate::{
 };
 use bytes::Bytes;
 use ethrex_common::{
-    Address, U256,
-    tracing::{CallLog, CallTraceFrame, CallType},
+    Address, H256, U256,
+    tracing::{CallLog, CallTraceFrame, CallType, TracedStorageChange},
     types::Log,
 };
 
@@ -20,17 +20,26 @@ pub struct LevmCallTracer {
     pub only_top_call: bool,
     /// If true, trace logs
     pub with_log: bool,
+    /// If true, record committed storage writes per call frame (Firehose path).
+    /// Kept off for the geth-RPC callTracer, which has no storage in its output.
+    pub with_storage_changes: bool,
     /// If active is set to false it won't trace.
     pub active: bool,
+    /// Monotonic per-transaction sequence, stamped on each captured log and
+    /// storage change so their true execution order can be recovered later
+    /// (the two live in separate per-frame vectors).
+    seq: u64,
 }
 
 impl LevmCallTracer {
-    pub fn new(only_top_call: bool, with_log: bool) -> Self {
+    pub fn new(only_top_call: bool, with_log: bool, with_storage_changes: bool) -> Self {
         LevmCallTracer {
             callframes: vec![],
             only_top_call,
             with_log,
+            with_storage_changes,
             active: true,
+            seq: 0,
         }
     }
 
@@ -42,6 +51,22 @@ impl LevmCallTracer {
             active: false,
             ..Default::default()
         }
+    }
+
+    /// True when this tracer records storage writes (Firehose path). Lets the
+    /// SSTORE handler skip the value conversions entirely on the non-tracing and
+    /// callTracer paths.
+    #[inline(always)]
+    pub fn captures_storage_changes(&self) -> bool {
+        self.active && self.with_storage_changes
+    }
+
+    /// Returns the next capture sequence number for this transaction.
+    #[inline(always)]
+    fn next_seq(&mut self) -> u64 {
+        let seq = self.seq;
+        self.seq = self.seq.saturating_add(1);
+        seq
     }
 
     /// Starts trace call.
@@ -149,6 +174,7 @@ impl LevmCallTracer {
             // Register logs for top call only.
             return Ok(());
         }
+        let ordinal = self.next_seq();
         let callframe = self.current_callframe_mut()?;
 
         let log = CallLog {
@@ -159,9 +185,41 @@ impl LevmCallTracer {
                 Ok(pos) => pos,
                 Err(_) => return Err(InternalError::TypeConversion),
             },
+            ordinal,
         };
 
         callframe.logs.push(log);
+        Ok(())
+    }
+
+    /// Registers a committed storage write against the current call frame.
+    ///
+    /// Only records when storage capture is enabled (the Firehose path). Like
+    /// logs, changes recorded in frames that later revert are stripped at the end
+    /// of execution by [`clear_reverted_logs`], so only state-affecting writes
+    /// survive.
+    pub fn storage_change(
+        &mut self,
+        address: Address,
+        key: H256,
+        old_value: H256,
+        new_value: H256,
+    ) -> Result<(), InternalError> {
+        if !self.active || !self.with_storage_changes {
+            return Ok(());
+        }
+        if self.only_top_call && self.callframes.len() > 1 {
+            return Ok(());
+        }
+        let ordinal = self.next_seq();
+        let callframe = self.current_callframe_mut()?;
+        callframe.storage_changes.push(TracedStorageChange {
+            address,
+            key,
+            old_value,
+            new_value,
+            ordinal,
+        });
         Ok(())
     }
 
@@ -183,10 +241,13 @@ fn process_output(
     callframe.revert_reason = revert_reason;
 }
 
-/// Clear logs of callframe if it reverted and repeat the same with its subcalls.
+/// Clear logs and storage changes of a callframe if it reverted, and repeat the
+/// same with its subcalls. Reverted frames never affect chain state, so their
+/// logs and storage writes must not surface in the Firehose stream.
 fn clear_reverted_logs(callframe: &mut CallTraceFrame) {
     if callframe.error.is_some() {
         callframe.logs.clear();
+        callframe.storage_changes.clear();
     }
     for subcall in &mut callframe.calls {
         clear_reverted_logs(subcall);

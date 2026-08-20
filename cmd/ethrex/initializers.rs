@@ -66,11 +66,16 @@ pub fn init_tracing(
 
     let (filter, filter_handle) = reload::Layer::new(log_filter);
 
-    let stdout_is_tty = std::io::stdout().is_terminal();
+    // Firehose builds reserve stdout for the `FIRE` protocol lines the reader
+    // parses; human logs go to stderr so the two streams can't mix.
+    #[cfg(feature = "firehose")]
+    let log_is_tty = std::io::stderr().is_terminal();
+    #[cfg(not(feature = "firehose"))]
+    let log_is_tty = std::io::stdout().is_terminal();
     let use_color = match opts.log_color {
         LogColor::Always => true,
         LogColor::Never => false,
-        LogColor::Auto => stdout_is_tty,
+        LogColor::Auto => log_is_tty,
     };
 
     let include_target = matches!(opts.log_level, Level::DEBUG | Level::TRACE);
@@ -78,6 +83,8 @@ pub fn init_tracing(
     let fmt_layer = fmt::layer()
         .with_target(include_target)
         .with_ansi(use_color);
+    #[cfg(feature = "firehose")]
+    let fmt_layer = fmt_layer.with_writer(std::io::stderr);
 
     let (file_layer, guard) = if let Some(log_dir) = &opts.log_dir {
         if !log_dir.exists() {

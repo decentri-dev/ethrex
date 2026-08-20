@@ -2375,12 +2375,6 @@ impl Blockchain {
         let (res, updates) = self.execute_block(&block)?;
         let executed = Instant::now();
 
-        #[cfg(feature = "firehose")]
-        {
-            let mut adapter = firehose::EthrexFirehoseAdapter::new();
-            adapter.emit_block(&block, &res, &updates);
-        }
-
         // Apply the account updates over the last block's state and compute the new state root
         let account_updates_list = self
             .storage
@@ -2395,8 +2389,20 @@ impl Blockchain {
         );
 
         let merkleized = Instant::now();
+
+        #[cfg(feature = "firehose")]
+        let (block_clone, res_clone) = (block.clone(), res.clone());
+
         let result = self.store_block(block, account_updates_list, res);
         let stored = Instant::now();
+
+        if result.is_ok() {
+            #[cfg(feature = "firehose")]
+            {
+                let mut adapter = firehose::EthrexFirehoseAdapter::new();
+                adapter.emit_block(&block_clone, &res_clone, &updates);
+            }
+        }
 
         if self.options.perf_logs_enabled {
             Self::print_add_block_logs(
@@ -2716,12 +2722,17 @@ impl Blockchain {
         }
 
         #[cfg(feature = "firehose")]
-        {
-            let mut adapter = firehose::EthrexFirehoseAdapter::new();
-            adapter.emit_block(&block, &res, &[]);
-        }
+        let (block_clone, res_clone) = (block.clone(), res.clone());
 
         let result = self.store_block_with_depth(block, account_updates_list, res, commit_depth);
+
+        if result.is_ok() {
+            #[cfg(feature = "firehose")]
+            {
+                let mut adapter = firehose::EthrexFirehoseAdapter::new();
+                adapter.emit_block(&block_clone, &res_clone, &[]);
+            }
+        }
 
         let stored = Instant::now();
 

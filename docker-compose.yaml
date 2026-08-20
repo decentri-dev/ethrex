@@ -17,15 +17,23 @@ services:
       - /Users/ilias/Documents/engine/eip-8141-local-genesis.json:/data/eip-8141-local-genesis.json
       - ethrex:/data
     entrypoint: ["fireeth"]
+    # Keep ALL Firehose state (merged/one-block/forked stores + reader cursor)
+    # on the persistent /data volume, in lockstep with the ethrex chain. The
+    # fireeth default data-dir is ./firehose-data (the container's writable
+    # layer), which is wiped on every rebuild/recreate while /data/ethrex-dev-data
+    # survives -- that divergence is what wedges the merger ("too many unlinkable
+    # blocks") and pins CPU. See --data-dir below.
+    stop_grace_period: 60s
     command: >
       -c ""
       start
+      --data-dir=/data/firehose-data
       --substreams-tier1-block-type="sf.ethereum.type.v2.Block"
       --common-first-streamable-block=1
       --advertise-chain-name="mainnet"
       --ignore-advertise-validation
       --reader-node-path="/usr/local/bin/ethrex"
-      --reader-node-arguments="--dev --network /data/eip-8141-local-genesis.json --datadir /data/ethrex-dev-data --http.addr 0.0.0.0 --http.port 8545"
+      --reader-node-arguments="--dev --network /data/eip-8141-local-genesis.json --datadir /data/ethrex-dev-data --http.addr 0.0.0.0 --http.port 8545 --http.api eth,net,web3,ethrex"
       --reader-node-data-dir=/data/firehose
     ulimits:
       nofile: 1000000

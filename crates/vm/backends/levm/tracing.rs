@@ -174,7 +174,8 @@ impl LEVM {
             env,
             db,
             tx,
-            LevmCallTracer::new(only_top_call, with_log),
+            // callTracer RPC path: no storage capture (not part of its output).
+            LevmCallTracer::new(only_top_call, with_log, false),
             vm_type,
             crypto,
             stateless_validator,
