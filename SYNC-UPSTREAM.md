@@ -45,17 +45,36 @@ Never repeated — it's saved in the repo config.
 ## Step 1 — See what's incoming (read-only, safe)
 
 ```bash
+# FIRST: record the base our commits currently sit on, BEFORE fetching.
+# This is the single most important value in the whole procedure (see Step 3).
+git rev-parse upstream/hegota-devnet > /tmp/old-base.txt && cat /tmp/old-base.txt
+
 git fetch upstream hegota-devnet
 
 # how many new commits are coming
-git rev-list --count hegota-devnet..upstream/hegota-devnet
+git rev-list --count HEAD..upstream/hegota-devnet
 
 # which files upstream changed — look for overlap with OUR files
-git diff --stat hegota-devnet...upstream/hegota-devnet
+git diff --stat $(cat /tmp/old-base.txt)...upstream/hegota-devnet
 ```
 
 This is the conflict forecast: files upstream changed that we also touch = possible
 conflicts; files only upstream touched = clean.
+
+**Watch the fetch output for a forced update:**
+
+```
+ + 4c2a0f6221...56c594475c hegota-devnet -> upstream/hegota-devnet  (forced update)
+```
+
+A leading `+` and `(forced update)` mean upstream **rewrote** `hegota-devnet`
+history. Our old base no longer exists upstream, and a plain `git rebase` will
+misbehave badly — see Step 3. If you missed the line, this also detects it:
+
+```bash
+git merge-base --is-ancestor $(cat /tmp/old-base.txt) upstream/hegota-devnet \
+  && echo "clean fast-forward" || echo "UPSTREAM REWROTE HISTORY — use --onto"
+```
 
 ## Step 2 — Make a safety net (fully reversible)
 
@@ -72,12 +91,46 @@ backup branch restores committed history; the stash holds working changes safely
 
 ## Step 3 — Rebase our commits onto the new upstream
 
+Always transplant with `--onto`, naming the old base explicitly:
+
 ```bash
 git checkout instrumented-hegota-devnet
-git rebase upstream/hegota-devnet
+git rebase --onto upstream/hegota-devnet $(cat /tmp/old-base.txt)
 ```
 
-Git resets the base to the new upstream and replays **only our commits** on top.
+This replays **exactly** the commits after our old base — ours and nothing else.
+
+**Do not use a bare `git rebase upstream/hegota-devnet`.** It picks its own base
+via `git merge-base`, which is only equivalent when upstream fast-forwarded. After
+an upstream force-push the merge-base walks back to where the two histories last
+agreed — which can be hundreds of commits — and git then tries to replay all of
+upstream's *own* rewritten commits as if they were ours. Verify the replay list
+before starting; it must contain only commits you recognise as ours:
+
+```bash
+git log --oneline $(cat /tmp/old-base.txt)..HEAD
+```
+
+### When upstream has independently implemented one of our commits
+
+Upstream tracks the same devnet we do, so they sometimes land their own version of
+a fix we carry. When a commit of ours conflicts, check whether upstream's side
+already does the job — and usually does it better (fork-gated, more complete):
+
+```bash
+git show <our-commit> --stat        # what ours touched
+git show upstream/hegota-devnet:<path> | grep <the-symbol>
+```
+
+If upstream supersedes it, drop ours rather than forcing an older version back on
+top of theirs:
+
+```bash
+git rebase --skip
+```
+
+The functionality stays — upstream owns it now, and that is one less file we have
+to carry through every future sync (rule #2).
 
 If it stops on a conflict:
 
@@ -109,7 +162,40 @@ git status --short
 Git merges *text* cleanly, but upstream may have changed a signature our code calls:
 
 ```bash
-cargo check
+cargo check                          # and, since most of our code is feature-gated:
+cargo check -p ethrex --features firehose
+```
+
+Check **both** feature sets: most instrumentation is behind `--features firehose`,
+but it also changes shared signatures (e.g. `LevmCallTracer::new`), so the default
+build has to keep compiling too.
+
+### Cargo.lock conflicts
+
+Resolve by taking upstream's lock and letting cargo re-add our crates:
+
+```bash
+git checkout --ours -- Cargo.lock    # during a rebase, --ours == upstream
+cargo metadata --format-version 1 > /dev/null
+```
+
+Then **re-pin anything cargo bumped past our toolchain.** `rust-toolchain.toml`
+pins the compiler, and our `firehose-tracer` depends on `alloy-* = "2.0"`, whose
+newest 2.x needs a newer rustc than that pin. Symptom:
+
+```
+error: rustc 1.91.0 is not supported by the following packages:
+  alloy-consensus@2.4.1 requires rustc 1.94.1
+```
+
+Fix by pinning back to the versions from the pre-rebase lock (all in one command,
+or later ones will still demand the newer release):
+
+```bash
+git show <pre-rebase-tip>:Cargo.lock | \
+  awk '/^name = "alloy-/{n=$3} /^version = "2\./{if(n)print n, $3; n=""}'
+cargo update --precise 2.1.0 -p alloy-consensus@2.4.1 -p alloy-eips@2.4.1 \
+  -p alloy-genesis@2.4.1 -p alloy-serde@2.4.1 -p alloy-tx-macros@2.4.1
 ```
 
 ## Step 6 — Publish to our fork
@@ -136,15 +222,21 @@ Keep the backup until everything is confirmed working; delete it later.
 ## The whole thing, condensed
 
 ```bash
+OLD_BASE=$(git rev-parse upstream/hegota-devnet)   # BEFORE fetching
 git fetch upstream hegota-devnet
 git branch -f backup/instr-$(date +%Y%m%d) instrumented-hegota-devnet
-git stash push -m "pre-rebase-$(date +%Y%m%d)"
+git stash push -m "pre-rebase-$(date +%Y%m%d)"     # only if the tree is dirty
 git checkout instrumented-hegota-devnet
-git rebase upstream/hegota-devnet          # resolve conflicts if any
-git stash pop --index                      # restore working changes
-cargo check                                # verify build
+git log --oneline $OLD_BASE..HEAD                  # must list ONLY our commits
+git rebase --onto upstream/hegota-devnet $OLD_BASE # resolve conflicts if any
+git stash pop --index                              # restore working changes
+cargo check && cargo check -p ethrex --features firehose
 git push origin instrumented-hegota-devnet --force-with-lease
 ```
+
+Commit before syncing when you can: a commit is durable and pushable, a stash is
+neither. Push the commits to `origin` *first*, so the work has a remote copy before
+any history rewriting starts.
 
 ## Recovery — if anything goes wrong
 
